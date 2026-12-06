@@ -43,3 +43,28 @@ Training configs for:
 - RESCAL
 - TransE
 are taken from the LibKGE repository and adapted to work with PyKEEN.
+
+## Clustering
+
+After exporting embeddings, run the clustering experiment with the project CLI.
+
+```bash
+uv run cluster --dataset fb15k-237 --model TransE --experiment Level-1
+```
+
+Omit `--model`, `--experiment` and `--method` to run all exported models, experiments and methods for the dataset. Use `--embeddings-dir` to read another directory with the layout `<dataset>/<model>.parquet`. Each completed method is saved to `results/clustering/<dataset>.csv` by default. Pass `--resume` to reuse verified rows and calculate the missing ones. Use a distinct `--output` for each simultaneous run or when switching input files.
+
+The protocol uses the experiments and class IDs from the [authors' companion script](https://github.com/nitishajain/KGESemanticAnalysis/blob/2d93782b55e169ec1f5e79c9c6245b709b44c86b/clustering.py). It keeps the first matching class for each entity in source class order and clusters all matched embeddings. Classes determine `k` for k-means, Ward agglomerative clustering and spectral clustering. OPTICS uses `min_samples=2`. The CSV includes NMI, ARI, V-measure, homogeneity, completeness and MI.
+
+FB15k-237 uses the bundled `freebaseTypes.tsv`. For YAGO3-10, provide `yagoTransitiveType.tsv` under `data/external/yago3-10/`, or pass the path with `--types-file`. The [YAGO download](https://www.mpi-inf.mpg.de/departments/databases-and-information-systems/research/yago-naga/yago/downloads) provides the transitive facts as a compressed TSV. The extracted TSV can also be streamed via `--types-file -`. For a run with the local WordNet-derived mapping, explicitly pass `--types-file data/processed/yago3-10/entity_classes.tsv`. That mapping can produce different labels and scores.
+
+Run the exported models on both datasets with the local YAGO types mapping using these commands.
+
+```bash
+uv run cluster --dataset fb15k-237 --resume
+uv run cluster --dataset yago3-10 --types-file data/processed/yago3-10/entity_classes.tsv --resume
+```
+
+Large experiments use vector-based Ward linkage through fastcluster and the iterative LOBPCG spectral solver to reduce memory use. OPTICS uses scikit-learn and can take longer on large experiments. The CSV records the implementation, fit time and input checksums for each result.
+
+The script sorts entity IDs within each class for a stable input order. Spectral clustering retains the companion script's unset random seed. Matching the original numerical results also depends on the original embedding checkpoints, label files, and library versions.
