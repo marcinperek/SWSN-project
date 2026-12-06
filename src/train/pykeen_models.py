@@ -20,11 +20,23 @@ MODEL_NAMES = (
     "NodePiece"
 )
 
-for dataset in ["YAGO310", "FB15k237"]:
-    for model in MODEL_NAMES:
-        print(f"Training {model} on {dataset}")
-        res = pipeline(
-            dataset=dataset,
-            model=model
-        )
-        res.save_to_directory(f"training/{dataset}/{model}")
+INVERSE_MODELS = ("ConvE", "CompGCN", "NodePiece")
+
+
+def main():
+    for dataset in ["YAGO310", "FB15k237"]:
+        for model in MODEL_NAMES:
+            print(f"Training {model} on {dataset}")
+            res = pipeline(
+                dataset=dataset,
+                dataset_kwargs={"create_inverse_triples": model in INVERSE_MODELS},
+                model=model,
+                training_kwargs={"num_epochs": 200},
+                stopper="early",
+                random_seed=37,
+            )
+            res.save_to_directory(f"training/{dataset}/{model}")
+
+
+if __name__ == "__main__":
+    main()
