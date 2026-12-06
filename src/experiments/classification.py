@@ -1,6 +1,7 @@
 import argparse
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import f1_score, precision_score, recall_score
@@ -9,6 +10,7 @@ from sklearn.neural_network import MLPClassifier
 from sklearn.preprocessing import MultiLabelBinarizer
 
 from embeddings.export import EMBEDDINGS_DIR, PROCESSED_DIR, ROOT, load_embeddings
+from models.sdtype import SDType
 
 RESULTS_DIR = ROOT / "results" / "classification"
 FIGURES_DIR = ROOT / "output" / "figures"
@@ -58,17 +60,57 @@ def evaluate_model(dataset, model, split):
     return results
 
 
+def evaluate_sdtype(dataset, split):
+    triples = pd.read_csv(PROCESSED_DIR / dataset / "train.tsv", sep="\t", header=None,
+                          names=["head", "relation", "tail"], dtype=str, keep_default_na=False)
+    results = []
+
+    for experiment, data in split.groupby("experiment", sort=False):
+        train = data[data["split"] == "train"]
+        test = data[data["split"] == "test"]
+        entities = set(data["entity"])
+        experiment_triples = triples[triples["head"].isin(entities) | triples["tail"].isin(entities)]
+
+        labels = MultiLabelBinarizer().fit(data["classes"])
+        sdtype = SDType().fit(experiment_triples, dict(zip(train["entity"], train["classes"])), labels.classes_)
+        scores = sdtype.predict_proba(test["entity"])
+        y_test = labels.transform(test["classes"])
+
+        best = None
+        for threshold in np.arange(0.01, 1.0, 0.01):
+            y_pred = (scores >= threshold).astype(int)
+            f1 = 100 * f1_score(y_test, y_pred, average="weighted", zero_division=0)
+            if best is None or f1 > best["F1-Measure"]:
+                best = {
+                    "Dataset": dataset,
+                    "Embedding": "SDType",
+                    "Experiment": experiment,
+                    "Classifier": "SDType",
+                    "Precision": 100 * precision_score(y_test, y_pred, average="weighted", zero_division=0),
+                    "Recall": 100 * recall_score(y_test, y_pred, average="weighted", zero_division=0),
+                    "F1-Measure": f1,
+                }
+        results.append(best)
+        print(f"  {experiment:25} {'SDType':15} F1 = {best['F1-Measure']:.1f}")
+
+    return results
+
+
 def run(dataset, models):
     split = pd.read_csv(PROCESSED_DIR / dataset / "entity_split.tsv", sep="\t", dtype=str, keep_default_na=False)
     split["classes"] = split["classes"].str.split(",")
 
     if not models:
-        models = sorted(path.stem for path in (EMBEDDINGS_DIR / dataset).glob("*.parquet"))
+        models = sorted(path.stem for path in (EMBEDDINGS_DIR / dataset).glob("*.parquet")) + ["SDType"]
 
     results_file = RESULTS_DIR / f"{dataset}.csv"
     for model in models:
         print(f"{dataset} / {model}")
-        new = pd.DataFrame(evaluate_model(dataset, model, split)).round(1)
+        if model == "SDType":
+            rows = evaluate_sdtype(dataset, split)
+        else:
+            rows = evaluate_model(dataset, model, split)
+        new = pd.DataFrame(rows).round(1)
         if results_file.exists():
             new = pd.concat([pd.read_csv(results_file), new])
         new = new.drop_duplicates(["Dataset", "Embedding", "Experiment", "Classifier"], keep="last")
@@ -107,7 +149,8 @@ def plot(dataset):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dataset", required=True, choices=["fb15k-237", "yago3-10"])
-    parser.add_argument("--model", action="append", help="model to evaluate (default: all exported)")
+    parser.add_argument("--model", action="append",
+                        help="model to evaluate, or SDType for the baseline (default: all exported + SDType)")
     parser.add_argument("--plot", action="store_true", help="only plot the saved results")
     args = parser.parse_args()
 

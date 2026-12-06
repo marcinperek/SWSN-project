@@ -19,7 +19,7 @@ requires = ["uv_build>=0.9.26,<0.10.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = ["train", "embeddings", "experiments"]
+module-name = ["train", "embeddings", "experiments", "models"]
 
 [project.scripts]
 train-pykeen = "train.pykeen_models:main"
