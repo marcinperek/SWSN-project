@@ -33,3 +33,13 @@ uv run jupyter nbconvert --to notebook --execute --inplace data/yago_preprocessi
 ```
 
 This writes `data/processed/<dataset>/`: `train/valid/test.tsv` (triple split), `entity_classes.tsv` and `entity_split.tsv` (80/20 entity split per experiment). Terms are defined in `GLOSSARY.md`.
+
+
+## Training configs
+Training configs for:
+- ComplEx
+- ConvE
+- DistMult
+- RESCAL
+- TransE
+are taken from the LibKGE repository and adapted to work with PyKEEN.
