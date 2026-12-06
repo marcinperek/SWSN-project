@@ -38,7 +38,7 @@ def main():
                 dataset=dataset,
                 dataset_kwargs={"create_inverse_triples": model in INVERSE_MODELS},
                 model=model,
-                training_kwargs={"num_epochs": 200},
+                training_kwargs={"num_epochs": 50},
                 stopper="early",
                 random_seed=37,
             )
