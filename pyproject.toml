@@ -2,6 +2,7 @@
 name = "SWSN-project"
 version = "0.1.0"
 dependencies = [
+    "gensim>=4.4.0",
     "ipykernel>=7.4.0",
     "jupyter>=1.1.1",
     "matplotlib>=3.11.2",

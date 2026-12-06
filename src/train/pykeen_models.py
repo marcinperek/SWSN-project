@@ -1,5 +1,7 @@
 from pykeen.pipeline import pipeline
 
+from train.rdf2vec import train_rdf2vec
+
 MODEL_NAMES = (
     # original paper baselines
     "TransE",
@@ -7,6 +9,7 @@ MODEL_NAMES = (
     "ComplEx",
     "DistMult",
     "ConvE",
+    "RDF2Vec",  # trained from external script
     # project comparison models
     "RotatE",
     "TuckER",
@@ -26,6 +29,10 @@ INVERSE_MODELS = ("ConvE", "CompGCN", "NodePiece")
 def main():
     for dataset in ["YAGO310", "FB15k237"]:
         for model in MODEL_NAMES:
+            if model == "RDF2Vec":
+                train_rdf2vec(dataset)
+                continue
+
             print(f"Training {model} on {dataset}")
             res = pipeline(
                 dataset=dataset,
