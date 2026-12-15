@@ -42,7 +42,11 @@ Training configs for:
 - DistMult
 - RESCAL
 - TransE
-are taken from the LibKGE repository and adapted to work with PyKEEN.
+are taken from the LibKGE repository (originals in `train_configs_libkge/`) and converted to PyKEEN pipeline configs in `train_configs/<dataset>-<model>.yaml`. Each converted file lists the LibKGE settings PyKEEN cannot express.
+
+`uv run train-pykeen [--dataset FB15k237] [--model ComplEx] [--epochs N]` trains with the matching config. Without a config, PyKEEN defaults are used.
+
+`uv run tune-pykeen [--dataset ...] [--model ...] [--trials 30] [--epochs 100]` runs Optuna HPO for every pair without a config and writes the best trial to `train_configs/`. Studies are stored in `training/hpo/`, so an interrupted run resumes.
 
 ## Clustering
 

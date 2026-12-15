@@ -1,67 +1,36 @@
-dataset:
-  name: fb15k-237
-eval:
-  batch_size: 256
-  metrics_per:
-    relation_type: true
-  trace_level: example
-import:
-- transe
-- reciprocal_relations_model
-lookup_embedder:
-  dim: 128
-  initialize: uniform_
-  initialize_args:
-    normal_:
-      mean: 0.0
-      std: 3.5688807324453804e-05
-    uniform_:
-      a: -1.0000000000065512e-05
-    xavier_normal_:
-      gain: 1.0
-    xavier_uniform_:
-      gain: 1.0
-  regularize: ''
-model: reciprocal_relations_model
-negative_sampling:
-  num_samples:
-    o: 192
-    p: -1
-    s: 61
-reciprocal_relations_model:
-  base_model:
-    type: transe
-train:
-  auto_correct: true
-  batch_size: 128
-  loss_arg: 1.0
-  lr_scheduler: ReduceLROnPlateau
-  lr_scheduler_args:
-    factor: 0.95
-    mode: max
-    patience: 5
-    threshold: 0.0001
-  max_epochs: 400
+# Converted from train_configs_libkge/fb15k-237-transe.yaml (LibKGE).
+# Not carried over: embedding dropout (negative in LibKGE = disabled anyway), L2 regularization
+# (weights ~1e-7, negligible), ReduceLROnPlateau (PyKEEN steps schedulers without a metric).
+metadata:
+  title: TransE on FB15k-237
+  source: libkge
+pipeline:
+  dataset: FB15k237
+  dataset_kwargs:
+    create_inverse_triples: true  # LibKGE reciprocal_relations_model
+  model: TransE
+  model_kwargs:
+    embedding_dim: 128
+    scoring_fct_norm: 2  # LibKGE l_norm
+    entity_initializer: uniform_
+    entity_initializer_kwargs: {a: -1.0000000000065512e-05, b: 1.0000000000065512e-05}
+    entity_constrainer: null  # LibKGE normalize.p = -1 (off)
+    relation_initializer: uniform_
+    relation_initializer_kwargs: {a: -1.0000000000065512e-05, b: 1.0000000000065512e-05}
+  loss: crossentropy  # LibKGE kl
   optimizer: Adam
-  optimizer_args:
+  optimizer_kwargs:
     lr: 0.00030000000000000014
-  type: negative_sampling
-transe:
-  entity_embedder:
-    dropout: -0.3519595685173064
-    normalize:
-      p: -1.0
-    regularize_weight: 7.469488745511875e-12
-  l_norm: 2.0
-  relation_embedder:
-    dropout: -0.17305121371616672
-    normalize:
-      p: -1.0
-    regularize_weight: 1.8180176908040284e-07
-valid:
-  early_stopping:
-    min_threshold:
-      epochs: 50
-      metric_value: 0.05
+  training_loop: slcwa
+  negative_sampler: basic
+  negative_sampler_kwargs:
+    num_negs_per_pos: 253  # LibKGE s=61 + o=192
+  training_kwargs:
+    num_epochs: 400
+    batch_size: 128
+  stopper: early
+  stopper_kwargs:
+    frequency: 5
     patience: 10
-
+    metric: inverse_harmonic_mean_rank
+    relative_delta: 0.0001

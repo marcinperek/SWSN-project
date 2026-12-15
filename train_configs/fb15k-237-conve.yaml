@@ -1,68 +1,38 @@
-conve:
-  entity_embedder:
-    dropout: -0.4457199978380867
-    regularize_weight: 8.605027799155396e-15
-  feature_map_dropout: 0.48769345636955713
-  projection_dropout: 0.5
-  relation_embedder:
-    dropout: 0.11757230155305998
-    regularize_weight: 2.231687936571624e-14
-  round_dim: true
-dataset:
-  name: fb15k-237
-eval:
-  batch_size: 256
-  metrics_per:
-    relation_type: true
-  trace_level: example
-import:
-- conve
-- reciprocal_relations_model
-lookup_embedder:
-  dim: 256
-  initialize: xavier_normal_
-  initialize_args:
-    normal_:
-      mean: 0.0
-      std: 2.568825067721716e-05
-    uniform_:
-      a: -0.43447215763614
-    xavier_normal_:
-      gain: 1.0
-    xavier_uniform_:
-      gain: 1.0
-  regularize_args:
-    p: 3
-    weighted: true
-model: reciprocal_relations_model
-negative_sampling:
-  implementation: batch
-  num_samples:
-    p: -1
-reciprocal_relations_model:
-  base_model:
-    entity_embedder:
-      dim: 288
-    relation_embedder:
-      dim: 288
-train:
-  auto_correct: true
-  batch_size: 1024
-  loss_arg: 1.0
-  lr_scheduler: ReduceLROnPlateau
-  lr_scheduler_args:
-    factor: 0.95
-    mode: max
-    patience: 9
-    threshold: 0.0001
-  max_epochs: 400
-  optimizer_args:
+# Converted from train_configs_libkge/fb15k-237-conve.yaml (LibKGE).
+# LibKGE 1vsAll is approximated by PyKEEN LCWA with cross-entropy.
+# Not carried over: relation embedding dropout (0.12; PyKEEN only has one input dropout,
+# LibKGE entity dropout is negative = off), ReduceLROnPlateau.
+metadata:
+  title: ConvE on FB15k-237
+  source: libkge
+pipeline:
+  dataset: FB15k237
+  dataset_kwargs:
+    create_inverse_triples: true  # LibKGE reciprocal_relations_model, required by PyKEEN ConvE
+  model: ConvE
+  model_kwargs:
+    embedding_dim: 288  # LibKGE dim 288 with round_dim, 2:1 aspect ratio
+    embedding_height: 12
+    embedding_width: 24
+    output_channels: 32
+    kernel_height: 3
+    kernel_width: 3
+    input_dropout: 0.0
+    feature_map_dropout: 0.48769345636955713
+    output_dropout: 0.5  # LibKGE projection_dropout
+    entity_initializer: xavier_normal_
+    relation_initializer: xavier_normal_
+  loss: crossentropy  # LibKGE kl
+  optimizer: Adagrad
+  optimizer_kwargs:
     lr: 0.004276645525573683
-  type: 1vsAll
-valid:
-  early_stopping:
-    min_threshold:
-      epochs: 50
-      metric_value: 0.05
+  training_loop: lcwa  # LibKGE 1vsAll
+  training_kwargs:
+    num_epochs: 400
+    batch_size: 1024
+  stopper: early
+  stopper_kwargs:
+    frequency: 5
     patience: 10
-
+    metric: inverse_harmonic_mean_rank
+    relative_delta: 0.0001
