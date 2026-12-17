@@ -52,6 +52,8 @@ def default_config(dataset, model):
             "model": model,
             "training_kwargs": {"num_epochs": 200},
             "stopper": "early",
+            "stopper_kwargs": {"use_tqdm": True},
+            "evaluation_kwargs": {"use_tqdm": True},
         },
     }
 
