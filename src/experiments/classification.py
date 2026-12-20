@@ -10,10 +10,10 @@ from sklearn.neural_network import MLPClassifier
 from sklearn.preprocessing import MultiLabelBinarizer
 
 from embeddings.export import EMBEDDINGS_DIR, PROCESSED_DIR, ROOT, load_embeddings
+from experiments.plots import FIGURES_DIR, plot_for_paper
 from models.sdtype import SDType
 
 RESULTS_DIR = ROOT / "results" / "classification"
-FIGURES_DIR = ROOT / "output" / "figures"
 
 
 def get_classifiers():
@@ -152,10 +152,18 @@ def main():
     parser.add_argument("--model", action="append",
                         help="model to evaluate, or SDType for the baseline (default: all exported + SDType)")
     parser.add_argument("--plot", action="store_true", help="only plot the saved results")
+    parser.add_argument("--plot-for-paper", action="store_true",
+                        help="only plot the saved results, naming just the lowest and highest models")
+    parser.add_argument("--top", type=int, default=2, help="models to name on each side of the paper plot (default: 2)")
     args = parser.parse_args()
+    if args.top < 1:
+        parser.error("--top must be at least 1")
 
     if args.plot:
         plot(args.dataset)
+    elif args.plot_for_paper:
+        plot_for_paper(pd.read_csv(RESULTS_DIR / f"{args.dataset}.csv"), "F1-Measure", "Classifier",
+                       FIGURES_DIR / f"classification_{args.dataset}_paper.pdf", args.top, baseline="SDType")
     else:
         run(args.dataset, args.model)
 

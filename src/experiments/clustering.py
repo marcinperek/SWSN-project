@@ -22,6 +22,7 @@ from sklearn.metrics import (
 )
 
 from embeddings.export import EMBEDDINGS_DIR, ROOT, load_embeddings
+from experiments.plots import FIGURES_DIR, plot_for_paper
 from utils.levels import LEVELS
 
 
@@ -210,7 +211,20 @@ def main():
     parser.add_argument("--embeddings-dir", type=Path, default=EMBEDDINGS_DIR)
     parser.add_argument("--output", type=Path, help="CSV path (default: results/clustering/<dataset>.csv)")
     parser.add_argument("--resume", action="store_true", help="keep finished rows with the same input files")
+    parser.add_argument("--plot-for-paper", action="store_true",
+                        help="only plot the saved NMI scores, naming just the lowest and highest models")
+    parser.add_argument("--top", type=int, default=2, help="models to name on each side of the paper plot (default: 2)")
     args = parser.parse_args()
+    if args.top < 1:
+        parser.error("--top must be at least 1")
+
+    output = args.output or RESULTS_DIR / f"{args.dataset}.csv"
+    if args.plot_for_paper:
+        if not output.is_file():
+            parser.error(f"no clustering results in {output}. Run the clustering first.")
+        plot_for_paper(pd.read_csv(output), "NMI", "Method",
+                       FIGURES_DIR / f"clustering_{args.dataset}_paper.pdf", args.top)
+        return
 
     experiments = EXPERIMENTS[args.dataset]
     if args.experiment:
@@ -233,7 +247,6 @@ def main():
     if missing:
         parser.error(f"missing embedding exports in {model_dir}: {', '.join(sorted(missing))}")
 
-    output = args.output or RESULTS_DIR / f"{args.dataset}.csv"
     types_digest = sha256(types_file) if types_file != "-" else ""
     model_digests = {model: sha256(model_dir / f"{model}.parquet") for model in models}
     completed = {}
