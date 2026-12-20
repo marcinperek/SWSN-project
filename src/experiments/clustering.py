@@ -10,16 +10,22 @@ from tempfile import NamedTemporaryFile
 from time import monotonic
 
 import fastcluster
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import torch
+from matplotlib.lines import Line2D
 from scipy.cluster.hierarchy import cut_tree, fcluster
-from sklearn.cluster import AgglomerativeClustering, KMeans, OPTICS, SpectralClustering
+from scipy.sparse import coo_array
+from scipy.sparse.csgraph import connected_components
+from sklearn.cluster import AgglomerativeClustering, KMeans, OPTICS, SpectralClustering, cluster_optics_xi
 from sklearn.metrics import (
     adjusted_rand_score,
     homogeneity_completeness_v_measure,
     mutual_info_score,
     normalized_mutual_info_score,
 )
+from sklearn.neighbors import NearestNeighbors
 
 from embeddings.export import EMBEDDINGS_DIR, ROOT, load_embeddings
 from experiments.plots import FIGURES_DIR, plot_for_paper
@@ -34,6 +40,7 @@ TYPES_FILES = {
 RESULTS_DIR = ROOT / "results/clustering"
 SPECTRAL_NEIGHBORS = 10
 VECTOR_WARD_MIN_ENTITIES = 20_000
+GPU_WARD_BATCH_DISTANCES = 2**26  # 0.5 GB of float64 distances at a time
 ITERATIVE_SPECTRAL_MIN_ENTITIES = 10_000
 RESULT_KEY = ("Dataset", "Embedding", "Experiment", "Method")
 
@@ -86,9 +93,124 @@ class VectorWard:
         return labels
 
 
+class GpuWard:
+    """Apply Ward linkage on the GPU by merging all pairs of mutual nearest clusters in each round.
+
+    Ward distances never shrink below the merged ones, so this builds the same tree as merging
+    the closest pair one at a time, unless distances are tied.
+    """
+
+    def __init__(self, class_count):
+        self.class_count = class_count
+
+    def fit_predict(self, vectors):
+        count = len(vectors)
+        centers = torch.as_tensor(vectors, dtype=torch.float64, device="cuda")
+        centers = centers - centers.mean(0)  # smaller norms reduce rounding errors
+        sizes = torch.ones(count, dtype=torch.float64, device="cuda")
+        nearest = torch.full((count,), -1, device="cuda")
+        heights = torch.full((count,), torch.inf, dtype=torch.float64, device="cuda")
+        active = torch.arange(count, device="cuda")
+        stale = active  # clusters whose nearest cluster has to be found again
+        merges = []
+
+        while len(active) > 1:
+            self.update_nearest(centers, sizes, active, stale, nearest, heights)
+
+            neighbor = nearest[active]
+            left = active[(nearest[neighbor] == active) & (active < neighbor)]
+            if not len(left):
+                # Ties or rounding can leave no mutual pair. Merge the closest one to keep going.
+                left = active[heights[active].argmin()].view(1)
+            right = nearest[left]
+            merges.append((left, right, heights[left]))
+
+            left_sizes, right_sizes = sizes[left], sizes[right]
+            merged_sizes = left_sizes + right_sizes
+            merged = centers[left] * left_sizes[:, None] + centers[right] * right_sizes[:, None]
+            centers[left] = merged / merged_sizes[:, None]
+            sizes[left] = merged_sizes
+
+            removed = torch.zeros(count, dtype=torch.bool, device="cuda")
+            removed[right] = True
+            changed = removed.clone()
+            changed[left] = True
+            active = active[~removed[active]]
+            stale = active[changed[active] | changed[nearest[active]]]
+
+        # Keep the lowest merges, so that exactly class_count clusters remain.
+        left, right, height = (torch.cat(parts).cpu().numpy() for parts in zip(*merges))
+        kept = np.argsort(height, kind="stable")[:count - self.class_count]
+        graph = coo_array((np.ones(len(kept)), (left[kept], right[kept])), shape=(count, count))
+        return connected_components(graph, directed=False)[1]
+
+    @staticmethod
+    def update_nearest(centers, sizes, active, stale, nearest, heights):
+        active_centers, active_sizes = centers[active], sizes[active]
+        active_norms = (active_centers ** 2).sum(1)
+        for batch in stale.split(max(1, GPU_WARD_BATCH_DISTANCES // len(active))):
+            batch_centers, batch_sizes = centers[batch], sizes[batch][:, None]
+            # In-place steps of |a - b|^2 * size_a * size_b / (size_a + size_b)
+            distances = (batch_centers @ active_centers.T).mul_(-2).add_(active_norms)
+            distances.add_((batch_centers ** 2).sum(1)[:, None]).clamp_(min=0)
+            distances.mul_(batch_sizes).mul_(active_sizes).div_(batch_sizes + active_sizes)
+            rows = torch.arange(len(batch), device="cuda")
+            distances[rows, torch.searchsorted(active, batch)] = torch.inf
+            heights[batch], positions = distances.min(1)
+            nearest[batch] = active[positions]
+
+
+class GpuOPTICS:
+    """Run scikit-learn's OPTICS (Euclidean, unlimited max_eps, xi extraction) with the main loop on the GPU."""
+
+    def __init__(self, min_samples):
+        self.min_samples = min_samples
+
+    def fit_predict(self, vectors):
+        decimals = np.finfo(np.float64).precision
+        neighbors = NearestNeighbors(n_neighbors=self.min_samples).fit(vectors)
+        core = np.around(neighbors.kneighbors(vectors)[0][:, -1], decimals=decimals)
+
+        count = len(vectors)
+        points = torch.as_tensor(vectors, dtype=torch.float64, device="cuda")
+        core = torch.as_tensor(core, device="cuda")
+        indices = torch.arange(count, device="cuda")
+        processed = torch.zeros(count, dtype=torch.bool, device="cuda")
+        ordering = torch.empty(count, dtype=torch.long, device="cuda")
+        predecessor = torch.full((count,), -1, device="cuda")
+        reachability = torch.full((count,), torch.inf, dtype=torch.float64, device="cuda")
+        pending = reachability.clone()  # reachability of unprocessed points, inf for processed ones
+
+        point = indices[:1]
+        for step in range(count):
+            if step:
+                # argmin may return any tied index on the GPU, but scikit-learn takes the first.
+                point = torch.where(pending == pending.min(), indices, count).min().view(1)
+            ordering[step] = point[0]
+            processed[point] = True
+            reachability[point] = pending[point]
+            pending[point] = torch.inf
+
+            distances = torch.cdist(points[point], points, compute_mode="donot_use_mm_for_euclid_dist")[0]
+            distances = torch.round(torch.maximum(distances, core[point]), decimals=decimals)
+            improved = (distances < pending) & ~processed
+            pending = torch.where(improved, distances, pending)
+            predecessor = torch.where(improved, point, predecessor)
+
+        labels, _ = cluster_optics_xi(
+            reachability=reachability.cpu().numpy(),
+            predecessor=predecessor.cpu().numpy(),
+            ordering=ordering.cpu().numpy(),
+            min_samples=self.min_samples,
+        )
+        return labels
+
+
 def methods(class_count, entity_count=0):
     ward = AgglomerativeClustering(n_clusters=class_count, linkage="ward", metric="euclidean")
-    if entity_count >= VECTOR_WARD_MIN_ENTITIES:
+    if torch.cuda.is_available():
+        ward = GpuWard(class_count)
+    elif entity_count >= VECTOR_WARD_MIN_ENTITIES:
         ward = VectorWard(class_count)
 
     spectral = SpectralClustering(
@@ -104,7 +226,7 @@ def methods(class_count, entity_count=0):
     return {
         # Preserve the dense-input defaults of scikit-learn 0.24 used in this era.
         "K-Means": KMeans(n_clusters=class_count, random_state=0, n_init=10, algorithm="elkan"),
-        "OPTICS": OPTICS(min_samples=2),
+        "OPTICS": GpuOPTICS(min_samples=2) if torch.cuda.is_available() else OPTICS(min_samples=2),
         "Agglomerative": ward,
         "Spectral": spectral,
     }
@@ -201,6 +323,43 @@ def write_results(output, rows):
         temporary_path.unlink(missing_ok=True)
 
 
+def plot(dataset, results_file):
+    results = pd.read_csv(results_file)
+    experiments = list(results["Experiment"].unique())
+    colors = dict(zip(sorted(results["Embedding"].unique()), plt.get_cmap("tab20").colors))
+    markers = {"K-Means": "o", "OPTICS": "D", "Agglomerative": "s", "Spectral": "^"}
+
+    fig, ax = plt.subplots(figsize=(10, 2 + 0.6 * len(experiments)))
+    for (embedding, method), group in results.groupby(["Embedding", "Method"]):
+        y = [experiments.index(e) for e in group["Experiment"]]
+        ax.scatter(group["NMI"], y, color=colors[embedding], marker=markers.get(method, "x"))
+
+    ax.set_yticks(range(len(experiments)), experiments)
+    ax.invert_yaxis()
+    ax.set_xlabel("NMI")
+    ax.set_title(dataset)
+    ax.grid(axis="x", alpha=0.3)
+
+    # one legend for embedding colors, a second one below it for method markers
+    embedding_handles = [Line2D([], [], color=color, marker="o", linestyle="", label=embedding)
+                         for embedding, color in colors.items()]
+    method_handles = [Line2D([], [], color="gray", marker=markers.get(method, "x"), linestyle="", label=method)
+                          for method in results["Method"].unique()]
+    embedding_legend = ax.legend(handles=embedding_handles, title="Embedding", fontsize=8, ncol=2,
+                                 loc="upper left", bbox_to_anchor=(1.01, 1))
+    ax.add_artist(embedding_legend)
+    ax.legend(handles=method_handles, title="Method", fontsize=8,
+              loc="lower left", bbox_to_anchor=(1.01, 0))
+    fig.tight_layout()
+
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    out_file = FIGURES_DIR / f"clustering_{dataset}.png"
+    # grow the canvas to fit the legends outside the axes; the embedding legend was added with
+    # add_artist, which the tight bbox ignores unless it is listed explicitly
+    fig.savefig(out_file, dpi=150, bbox_inches="tight", bbox_extra_artists=[embedding_legend])
+    print(f"Saved to {out_file}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, choices=EXPERIMENTS)
@@ -211,6 +370,7 @@ def main():
     parser.add_argument("--embeddings-dir", type=Path, default=EMBEDDINGS_DIR)
     parser.add_argument("--output", type=Path, help="CSV path (default: results/clustering/<dataset>.csv)")
     parser.add_argument("--resume", action="store_true", help="keep finished rows with the same input files")
+    parser.add_argument("--plot", action="store_true", help="only plot the saved NMI scores")
     parser.add_argument("--plot-for-paper", action="store_true",
                         help="only plot the saved NMI scores, naming just the lowest and highest models")
     parser.add_argument("--top", type=int, default=2, help="models to name on each side of the paper plot (default: 2)")
@@ -219,11 +379,14 @@ def main():
         parser.error("--top must be at least 1")
 
     output = args.output or RESULTS_DIR / f"{args.dataset}.csv"
-    if args.plot_for_paper:
+    if args.plot or args.plot_for_paper:
         if not output.is_file():
             parser.error(f"no clustering results in {output}. Run the clustering first.")
-        plot_for_paper(pd.read_csv(output), "NMI", "Method",
-                       FIGURES_DIR / f"clustering_{args.dataset}_paper.pdf", args.top)
+        if args.plot:
+            plot(args.dataset, output)
+        if args.plot_for_paper:
+            plot_for_paper(pd.read_csv(output), "NMI", "Method",
+                           FIGURES_DIR / f"clustering_{args.dataset}_paper.pdf", args.top)
         return
 
     experiments = EXPERIMENTS[args.dataset]
