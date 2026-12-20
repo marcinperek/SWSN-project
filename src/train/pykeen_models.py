@@ -44,12 +44,25 @@ def config_path(dataset, model):
 
 def default_config(dataset, model):
     """PyKEEN defaults, used when no tuned config exists"""
+
+    model_kwargs: dict = {}
+    if model == "RESCAL":
+        # default LpRegularizer weight=10 shrinks all embeddings to zero (collapse, hits@10=0).
+        # regularizer must be named explicitly, otherwise PyKEEN ignores regularizer_kwargs
+        model_kwargs["regularizer"] = "lp"
+        model_kwargs["regularizer_kwargs"] = {"weight": 1e-4, "p": 2.0, "normalize": True}
+        model_kwargs["embedding_dim"] = 100    # cost per dim in RESCAL grows quadratically, other are linear
+    
+    if model in ("TransE", "ComplEx", "DistMult"):
+        model_kwargs["embedding_dim"] = 200
+    
     return {
         "metadata": {"source": "pykeen defaults"},
         "pipeline": {
             "dataset": dataset,
             "dataset_kwargs": {"create_inverse_triples": model in INVERSE_MODELS},
             "model": model,
+            "model_kwargs": model_kwargs,
             "training_kwargs": {"num_epochs": 200},
             "stopper": "early",
             "stopper_kwargs": {"use_tqdm": True},
@@ -97,10 +110,13 @@ def main():
 
     for dataset in args.dataset or DATASETS:
         for model in args.model or MODEL_NAMES:
-            if model == "RDF2Vec":
-                train_rdf2vec(dataset)
-            else:
-                train(dataset, model, args.epochs)
+            try:
+                if model == "RDF2Vec":
+                    train_rdf2vec(dataset)
+                else:
+                    train(dataset, model, args.epochs)
+            except Exception as e:
+                print(f"Error training {model} on {dataset}: {e}")
 
 
 if __name__ == "__main__":

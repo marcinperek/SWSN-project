@@ -3,7 +3,8 @@
 
 __pycache__/
 
-training/
-/embeddings/
-/results/
+training*/
+embeddings*/
+results/
 processed/
+
